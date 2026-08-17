@@ -1,0 +1,36 @@
+# Data files (too large for git)
+data/
+*.csv
+
+# Trained models (too large for git)
+models/*.joblib
+
+# Plots (regeneratable)
+plots/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+
+# Virtual environments
+venv/
+env/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Web app generated files
+app/model_data.json
