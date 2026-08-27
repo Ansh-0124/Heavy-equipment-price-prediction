@@ -1,12 +1,6 @@
 """
-Step 3: Model Training & Hyperparameter Tuning
-===============================================
-This script trains multiple models and finds the best one:
-1. Baseline model (always predicts median — our lower bound)
-2. Random Forest Regressor (with hyperparameter tuning)
-3. XGBoost Regressor (with hyperparameter tuning)
-
-Run: python 03_model_training.py
+Model training & tuning script.
+Trains a median baseline, tuned Random Forest, and tuned XGBoost model.
 """
 
 import sys
@@ -33,132 +27,73 @@ from src.model import (
     HAS_XGBOOST,
 )
 
-# ============================================================
-print("=" * 60)
-print("  STEP 3: MODEL TRAINING & HYPERPARAMETER TUNING")
-print("=" * 60)
-
 project_dir = os.path.dirname(os.path.abspath(__file__))
 data_dir = os.path.join(project_dir, "data")
 models_dir = os.path.join(project_dir, "models")
 plots_dir = os.path.join(project_dir, "plots")
-
-# ============================================================
-# Load preprocessed data
-# ============================================================
 processed_dir = os.path.join(data_dir, "processed")
 
 if os.path.exists(os.path.join(processed_dir, "X_train.csv")):
-    print("\n📂 Loading preprocessed data...")
+    print("[train] loading preprocessed features...")
     X_train = pd.read_csv(os.path.join(processed_dir, "X_train.csv"))
     y_train = pd.read_csv(os.path.join(processed_dir, "y_train.csv")).squeeze()
     X_valid = pd.read_csv(os.path.join(processed_dir, "X_valid.csv"))
     y_valid = pd.read_csv(os.path.join(processed_dir, "y_valid.csv")).squeeze()
 else:
-    print("\n📂 No preprocessed data found. Running preprocessing...")
+    print("[train] no cached processed data found, running pipeline...")
     train_df, valid_df = load_data(data_dir)
     preprocessor = EquipmentPreprocessor()
     X_train, y_train = preprocessor.fit_transform(train_df)
     X_valid, y_valid = preprocessor.transform(valid_df)
-    preprocessor.save(os.path.join(models_dir, "preprocessor.joblib"))
 
-print(f"   Training:   {X_train.shape[0]:,} rows × {X_train.shape[1]} features")
-print(f"   Validation: {X_valid.shape[0]:,} rows × {X_valid.shape[1]} features")
+print(f"  train samples: {len(X_train):,}, validation samples: {len(X_valid):,}")
 
-# ============================================================
-# Model 1: Baseline
-# ============================================================
-print(f"\n{'='*60}")
-print("  MODEL 1: BASELINE (Median Prediction)")
-print(f"{'='*60}")
+# 1. Baseline
+print("\n[train] 1. baseline model (median)...")
+baseline = train_baseline(y_train)
+base_metrics = evaluate_model(baseline, X_valid, y_valid, "Baseline")
 
-baseline_metrics = train_baseline(y_train, X_valid, y_valid)
+# 2. Random Forest
+print("\n[train] 2. random forest regressor...")
+rf_model, rf_metrics = train_random_forest(X_train, y_train, X_valid, y_valid, tune=True)
 
-# ============================================================
-# Model 2: Random Forest
-# ============================================================
-print(f"\n{'='*60}")
-print("  MODEL 2: RANDOM FOREST REGRESSOR")
-print(f"{'='*60}")
+# 3. XGBoost (if available)
+best_model = rf_model
+best_name = "Random Forest"
+best_metrics = rf_metrics
 
-rf_model, rf_metrics = train_random_forest(
-    X_train, y_train, X_valid, y_valid, tune=True
-)
+if HAS_XGBOOST:
+    print("\n[train] 3. xgboost regressor...")
+    xgb_model, xgb_metrics = train_xgboost(X_train, y_train, X_valid, y_valid, tune=True)
+    if xgb_metrics["RMSLE"] < rf_metrics["RMSLE"]:
+        best_model = xgb_model
+        best_name = "XGBoost"
+        best_metrics = xgb_metrics
 
-# ============================================================
-# Model 3: XGBoost
-# ============================================================
-print(f"\n{'='*60}")
-print("  MODEL 3: XGBOOST REGRESSOR")
-print(f"{'='*60}")
+print(f"\n[train] best performer: {best_name} (RMSLE: {best_metrics['RMSLE']:.4f}, R2: {best_metrics['R2']:.4f})")
 
-xgb_model, xgb_metrics = train_xgboost(
-    X_train, y_train, X_valid, y_valid, tune=True
-)
-
-# ============================================================
-# Compare Models
-# ============================================================
-print(f"\n{'='*60}")
-print("  📊 MODEL COMPARISON")
-print(f"{'='*60}")
-
-results = {
-    "Baseline": baseline_metrics,
-    "Random Forest": rf_metrics,
-}
-if xgb_metrics:
-    results["XGBoost"] = xgb_metrics
-
-comparison = pd.DataFrame(results).T
-print(comparison.to_string())
-
-# Find best model
-best_name = comparison["RMSLE"].idxmin()
-best_rmsle = comparison.loc[best_name, "RMSLE"]
-print(f"\n🏆 Best Model: {best_name} (RMSLE = {best_rmsle:.4f})")
-
-# Select the best model object
-if best_name == "XGBoost" and xgb_model is not None:
-    best_model = xgb_model
-else:
-    best_model = rf_model
-
-# ============================================================
-# Feature Importance
-# ============================================================
-fi_df = get_feature_importance(best_model, X_train.columns.tolist(), top_n=20)
-
-# Plot feature importance
-fig, ax = plt.subplots(figsize=(12, 8))
-top_fi = fi_df.head(15)
-colors = plt.cm.viridis(np.linspace(0.3, 0.9, len(top_fi)))
-ax.barh(range(len(top_fi)), top_fi["Importance"].values, color=colors, edgecolor="white")
-ax.set_yticks(range(len(top_fi)))
-ax.set_yticklabels(top_fi["Feature"].values)
-ax.invert_yaxis()
-ax.set_title(f"Top 15 Feature Importances ({best_name})", fontsize=14, fontweight="bold")
-ax.set_xlabel("Importance Score")
-plt.tight_layout()
-plt.savefig(os.path.join(plots_dir, "09_feature_importance.png"), dpi=150, bbox_inches="tight")
-plt.close()
-print("\n   ✅ Saved: 09_feature_importance.png")
-
-# ============================================================
-# Save Best Model
-# ============================================================
+# save best model
 save_model(best_model, os.path.join(models_dir, "best_model.joblib"))
-
-# Also save Random Forest separately (always available)
 save_model(rf_model, os.path.join(models_dir, "random_forest.joblib"))
 
-if xgb_model:
-    save_model(xgb_model, os.path.join(models_dir, "xgboost.joblib"))
+# feature importance plot
+importances = get_feature_importance(rf_model, list(X_train.columns))
+plt.figure(figsize=(10, 6))
+plt.barh(importances["feature"].head(15), importances["importance"].head(15), color="#3b82f6")
+plt.gca().invert_yaxis()
+plt.title("Top Feature Importances (Random Forest)", fontsize=12, fontweight="bold")
+plt.xlabel("Importance")
+plt.tight_layout()
+plt.savefig(os.path.join(plots_dir, "09_feature_importance.png"), dpi=120, bbox_inches="tight")
+plt.close()
 
-# Save comparison results
-comparison.to_csv(os.path.join(models_dir, "model_comparison.csv"))
-print(f"\n💾 Model comparison saved to {os.path.join(models_dir, 'model_comparison.csv')}")
+# save summary
+results = {
+    "baseline": base_metrics,
+    "random_forest": rf_metrics,
+    "best_model": best_name
+}
+with open(os.path.join(models_dir, "metrics.json"), "w") as f:
+    json.dump(results, f, indent=2)
 
-print(f"\n{'='*60}")
-print("✅ Step 3 complete! Next: run 04_evaluation.py")
-print(f"{'='*60}")
+print(f"[train] done. saved model and metrics to {models_dir}/")
